@@ -1,0 +1,23 @@
+[package]
+name = "dexsql-android"
+version = "0.1.0-dev"
+edition = "2021"
+publish = false
+description = "Streaming DEX metadata and bytecode queries for Android"
+
+[lib]
+name = "dexsql_android"
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+aho-corasick = "1.1"
+cesu8 = "1.1"
+crc32fast = "1.5"
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+jni = { version = "0.21.1", default-features = false }
+zip = { version = "2.6", default-features = false, features = ["deflate-miniz"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = "symbols"
