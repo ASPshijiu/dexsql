@@ -201,3 +201,222 @@ fn duplicate_declarations_and_inherited_ambiguity_fail() {
         assert!(scan(&[apk.clone(), apk.clone()],&[q],Options::default()).unwrap_err().contains("duplicate"));
     }
 }
+
+fn select(sql: &str, params: &[&str]) -> dexsql_android::SqlResult {
+    dexsql_android::select(&[input("sample.apk")], sql, params, Options::default()).unwrap()
+}
+
+#[test]
+fn sql_joins_strings_calls_and_declarations_across_dex() {
+    let out = select(
+        "WITH targets AS (
+        SELECT method FROM method_strings WHERE value = ?
+    )
+    SELECT m.name, c.method AS caller, c.callee, COUNT(*) AS occurrences
+    FROM targets t JOIN method_calls c ON c.callee=t.method
+    JOIN methods m ON m.descriptor=c.method
+    GROUP BY c.method, c.callee ORDER BY caller",
+        &["预约成功🌟"],
+    );
+    assert_eq!(out.columns, ["name", "caller", "callee", "occurrences"]);
+    for (i, caller) in [ENTRY, OTHER].iter().enumerate() {
+        assert_eq!(
+            out.rows[i],
+            ["post", caller, SINK, "1"].map(|s| Some(s.to_string()))
+        );
+    }
+    assert_eq!(out.rows.len(), 2);
+    assert!(select(
+        "SELECT method FROM method_strings WHERE value=?",
+        &["' OR 1=1 --"]
+    )
+    .rows
+    .is_empty());
+    assert_eq!(
+        select(
+            "SELECT method FROM method_strings WHERE value='BOOKINGS CONFIRMED' COLLATE NOCASE",
+            &[]
+        )
+        .rows[0][0]
+            .as_deref(),
+        Some(SINK)
+    );
+}
+
+#[test]
+fn sql_exposes_instruction_occurrences_even_for_external_methods() {
+    let out = select(
+        "SELECT callee, callee_class, callee_name, callee_proto FROM method_calls
+                   WHERE method=? AND callee_name=? ORDER BY offset",
+        &[ENTRY, "consume"],
+    );
+    assert_eq!(
+        out.rows[0],
+        [SINK, "Lsample/Sink;", "consume", "(I)Ljava/lang/String;"].map(|s| Some(s.to_string()))
+    );
+    let external=select("SELECT callee FROM method_calls WHERE callee_class='Ljava/lang/Object;' AND callee_name='<init>'", &[]);
+    assert!(!external.rows.is_empty());
+    let fields = select(
+        "SELECT field, access, field_type FROM method_fields WHERE method=? ORDER BY offset",
+        &[ENTRY],
+    );
+    assert_eq!(
+        fields.rows,
+        ["read", "write"].map(|s| ["Lsample/Entry;->clicks:I", s, "I"].map(|t| Some(t.to_owned())))
+    );
+    assert_eq!(
+        select(
+            "SELECT DISTINCT method FROM method_fields WHERE field=? AND access='write'",
+            &["Lsample/Entry;->clicks:I"]
+        )
+        .rows,
+        [[Some(ENTRY.into())]]
+    );
+    assert_eq!(
+        select("SELECT method FROM method_numbers WHERE value=42017", &[]).rows,
+        [[Some(SINK.into())]]
+    );
+    assert_eq!(
+        select(
+            "SELECT value FROM method_strings WHERE method=? AND value LIKE 'book%'",
+            &[SINK]
+        )
+        .rows,
+        [[Some("bookings confirmed".into())]]
+    );
+}
+
+#[test]
+fn sql_hierarchy_parameters_and_multi_file_queries() {
+    let paths = [
+        input("part2/classes.dex"),
+        input("resources.apk"),
+        input("part1/classes.dex"),
+    ];
+    let out = dexsql_android::select(
+        &paths,
+        "WITH RECURSIVE chain(d) AS (
+        SELECT superclass FROM classes WHERE descriptor=?
+        UNION SELECT superclass FROM classes JOIN chain ON descriptor=d
+    ) SELECT d FROM chain ORDER BY d",
+        &["Lsample/Entry;"],
+        Options::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        out.rows,
+        ["Ljava/lang/Object;", "Lsample/Page;", "Lsample/Screen;"].map(|s| [Some(s.to_string())])
+    );
+    let out = select(
+        "SELECT p.type, m.return_descriptor, m.param_count, NULL AS missing
+        FROM method_parameters p JOIN methods m ON m.descriptor=p.method
+        WHERE p.method=? AND p.param_index=0",
+        &[ENTRY],
+    );
+    assert_eq!(
+        out.rows,
+        [[
+            Some("I".into()),
+            Some("Ljava/lang/String;".into()),
+            Some("1".into()),
+            None
+        ]]
+    );
+    assert_eq!(
+        select(
+            "SELECT interface FROM class_interfaces WHERE class_descriptor='Lsample/Page;'",
+            &[]
+        )
+        .rows,
+        [[Some("Ljava/io/Serializable;".into())]]
+    );
+    assert_eq!(select("SELECT name FROM fields WHERE class_descriptor='Lsample/Entry;' AND static=0 AND field_type='I'",&[]).rows,[[Some("clicks".into())]]);
+}
+
+#[test]
+fn sql_is_read_only_and_fails_on_limits_or_bad_bindings() {
+    for sql in [
+        "DELETE FROM methods",
+        "CREATE TABLE x(a)",
+        "PRAGMA user_version",
+        "ATTACH ':memory:' AS x",
+        "SELECT 1; SELECT 2",
+        "SELECT ?",
+        "SELECT * FROM missing_table",
+    ] {
+        assert!(
+            dexsql_android::select(&[input("sample.apk")], sql, &[], Options::default()).is_err(),
+            "{sql}"
+        );
+    }
+    let options = Options {
+        max_hits: 1,
+        ..Options::default()
+    };
+    assert!(dexsql_android::select(
+        &[input("sample.apk")],
+        "SELECT * FROM methods",
+        &[],
+        options
+    )
+    .is_err());
+    assert_eq!(
+        select(
+            "SELECT COUNT(*) FROM methods WHERE name='post' OR name='consume'",
+            &[]
+        )
+        .rows,
+        [[Some("3".into())]]
+    );
+}
+
+#[test]
+fn sql_batches_string_rules_without_restarting_the_cursor_per_value() {
+    let q =
+        "SELECT method, value FROM method_strings WHERE value IN (?, ?, NULL, ?) ORDER BY value";
+    let params = ["预约成功🌟", "bookings confirmed", "bookings confirmed"];
+    let rows = select(q, &params).rows;
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row[0].as_deref() == Some(SINK)));
+    let plan = select(&format!("EXPLAIN QUERY PLAN {q}"), &params);
+    assert!(
+        plan.rows
+            .iter()
+            .any(|r| r[3].as_ref().unwrap().contains("VIRTUAL TABLE INDEX 20")),
+        "{plan:?}"
+    );
+    assert_eq!(
+        select(
+            "SELECT count(*) FROM method_calls WHERE callee IN
+        (SELECT method FROM method_strings WHERE value IN ('bookings confirmed', 'missing'))",
+            &[]
+        )
+        .rows,
+        [[Some("2".into())]]
+    );
+}
+
+#[test]
+fn sql_java_literals_with_isolated_surrogates_are_searchable() {
+    let want = "odd\u{fffd}x🌟\u{fffd}";
+    for q in [
+        "SELECT value FROM method_strings WHERE value LIKE 'odd%' AND length(?) > 0",
+        "SELECT value FROM method_strings WHERE value = ?",
+        "SELECT value FROM method_strings WHERE value IN (?, 'absent', NULL)",
+    ] {
+        assert_eq!(select(q, &[want]).rows, [[Some(want.into())]]);
+    }
+}
+
+#[test]
+fn sql_find_adjacent_instructions_without_string_constants() {
+    let rows = select(
+        "WITH ops AS (
+           SELECT method, opcode, lead(opcode) OVER (ORDER BY offset) AS next
+           FROM method_opcodes WHERE method = ?
+         )
+         SELECT method FROM ops WHERE opcode = 0x71 AND next = 0x0c",
+        &[ENTRY],
+    );
+    assert_eq!(rows.rows, [[Some(ENTRY.to_string())]]);
+}

@@ -12,6 +12,11 @@ bin="$ndk/toolchains/llvm/prebuilt/$host/bin"
 export CARGO_TARGET_DIR="$PWD/target"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$bin/aarch64-linux-android26-clang"
 export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$bin/x86_64-linux-android26-clang"
+# Build bundled SQLite with the same Android API level as the Rust library.
+export CC_aarch64_linux_android="$CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER"
+export CC_x86_64_linux_android="$CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER"
+export AR_aarch64_linux_android="$bin/llvm-ar"
+export AR_x86_64_linux_android="$bin/llvm-ar"
 export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-Wl,-z,max-page-size=16384"
 for abi in arm64-v8a x86_64; do
     target=aarch64-linux-android

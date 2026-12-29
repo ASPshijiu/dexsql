@@ -13,11 +13,11 @@ ndk = Path(os.environ.get("ANDROID_NDK_HOME") or Path(os.environ["ANDROID_HOME"]
 host = {"Darwin": "darwin-x86_64", "Linux": "linux-x86_64"}[platform.system()]
 readelf = ndk / "toolchains/llvm/prebuilt" / host / "bin/llvm-readelf"
 abis = {"arm64-v8a": "AArch64", "x86_64": "X86-64"}
-symbol = "Java_io_github_aspshijiu_dexsql_Native_scan"
+symbols = [f"Java_io_github_aspshijiu_dexsql_Native_{name}" for name in ("scan", "select")]
 with zipfile.ZipFile(aar) as archive:
     assert archive.testzip() is None
     with zipfile.ZipFile(io.BytesIO(archive.read("classes.jar"))) as jar:
-        for name in ("Native", "DexSqlBridge", "MethodQuery", "QueryBatch", "ScanOptions"):
+        for name in ("Native", "DexSql", "SqlLimits", "SqlResult", "SqlRow", "DexSqlBridge", "MethodQuery", "QueryBatch", "ScanOptions"):
             jar.getinfo(f"io/github/aspshijiu/dexsql/{name}.class")
     assert b"io.github.aspshijiu.dexsql.Native" in archive.read("proguard.txt")
     for abi, machine in abis.items():
@@ -26,7 +26,8 @@ with zipfile.ZipFile(aar) as archive:
             [readelf, "--dyn-syms", "-W", "-l", "-h", "-"], input=library
         ).decode().splitlines()
         assert any("Machine:" in line and machine in line for line in output)
-        assert any(line.endswith(" " + symbol) and "GLOBAL" in line and " UND " not in line for line in output)
+        for symbol in symbols:
+            assert any(line.endswith(" " + symbol) and "GLOBAL" in line and " UND " not in line for line in output)
         loads = [line.split() for line in output if line.strip().startswith("LOAD ")]
         assert loads and all(int(row[-1], 16) >= 16384 for row in loads)
-        print(f"{abi} | {len(library)} bytes | JNI symbol and 16 KiB alignment OK")
+        print(f"{abi} | {len(library)} bytes | JNI symbols and 16 KiB alignment OK")

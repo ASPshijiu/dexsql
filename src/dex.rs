@@ -122,6 +122,30 @@ impl<'a> Dex<'a> {
     pub fn string(&self, id: u32) -> Result<Cow<'a, str>> {
         cesu8::from_java_cesu8(self.raw_string(id)?).map_err(|_| "invalid MUTF-8 descriptor".into())
     }
+    /// Java literals can contain unpaired UTF-16 surrogates. SQLite TEXT
+    /// cannot represent those. Repair only those code units, leaving paired
+    /// surrogates, encoded NULs and all identifiers alone.
+    pub fn literal(&self, id: u32) -> Result<Cow<'a, str>> {
+        let raw = self.raw_string(id)?;
+        if let Ok(s) = cesu8::from_java_cesu8(raw) {
+            return Ok(s);
+        }
+        let mut fixed = raw.to_vec();
+        let mut i = 0;
+        while i < fixed.len() {
+            match &fixed[i..] {
+                [0xed, 0xa0..=0xaf, 0x80..=0xbf, 0xed, 0xb0..=0xbf, 0x80..=0xbf, ..] => i += 6,
+                [0xed, 0xa0..=0xbf, 0x80..=0xbf, ..] => {
+                    fixed[i..i + 3].copy_from_slice("�".as_bytes());
+                    i += 3;
+                }
+                _ => i += 1,
+            }
+        }
+        cesu8::from_java_cesu8(&fixed)
+            .map(|s| Cow::Owned(s.into_owned()))
+            .map_err(|_| "invalid MUTF-8 literal".into())
+    }
     pub fn ty(&self, id: u32) -> Result<Cow<'a, str>> {
         self.string(self.bytes.u32(self.types.at(id)?)?)
     }
@@ -150,6 +174,27 @@ impl<'a> Dex<'a> {
             parent: (parent != u32::MAX).then_some(parent),
             data: self.bytes.u32(offset + 24)? as usize,
         })
+    }
+    pub fn interfaces(&self, class: u32) -> Result<Vec<u32>> {
+        self.type_list(self.bytes.u32(self.classes.at(class)? + 12)? as usize)
+    }
+    pub fn parameters(&self, proto: u32) -> Result<Vec<u32>> {
+        self.type_list(self.bytes.u32(self.protos.at(proto)? + 8)? as usize)
+    }
+    pub fn returns(&self, proto: u32) -> Result<u32> {
+        self.bytes.u32(self.protos.at(proto)? + 4)
+    }
+    fn type_list(&self, start: usize) -> Result<Vec<u32>> {
+        if start == 0 {
+            return Ok(Vec::new());
+        }
+        let n = self.bytes.u32(start)? as usize;
+        if n > 65535 {
+            return Err("excessive type count".into());
+        }
+        (0..n)
+            .map(|i| self.bytes.u16(start + 4 + i * 2).map(u32::from))
+            .collect()
     }
     pub fn member(&self, id: u32, method: bool) -> Result<Member> {
         let off = if method { self.methods } else { self.fields }.at(id)?;

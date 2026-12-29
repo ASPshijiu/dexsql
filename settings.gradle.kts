@@ -2,7 +2,7 @@ pluginManagement {
     repositories { google(); mavenCentral(); gradlePluginPortal() }
     resolutionStrategy {
         eachPlugin {
-            if (requested.id.id == "com.android.library") {
+            if (requested.id.id in setOf("com.android.library", "com.android.application")) {
                 useModule("com.android.tools.build:gradle:${requested.version}")
             }
         }
@@ -13,4 +13,4 @@ dependencyResolutionManagement {
     repositories { google(); mavenCentral() }
 }
 rootProject.name = "dexsql"
-include(":library")
+include(":library", ":demo")

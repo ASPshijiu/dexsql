@@ -5,6 +5,8 @@ mod dex;
 mod engine;
 mod input;
 mod query;
+mod sql;
+pub use sql::{select, SqlResult};
 use std::path::PathBuf;
 type Result<T> = std::result::Result<T, String>;
 

@@ -34,5 +34,16 @@ jobs:
           cargo test --locked
       - name: Check JNI and build Android artifacts
         run: |
-          ./gradlew --no-daemon :library:check :library:assembleDebugAndroidTest :library:assembleRelease
+          ./gradlew --no-daemon :library:check :library:assembleDebugAndroidTest :library:assembleRelease :demo:assembleDebug :demo:lintDebug
           python3 scripts/check_aar.py
+          mkdir -p dist
+          cp library/build/outputs/aar/library-release.aar dist/dexsql-release.aar
+          cp demo/build/outputs/apk/debug/demo-debug.apk dist/dexsql-demo.apk
+      - name: Upload Android builds
+        uses: actions/upload-artifact@v4
+        with:
+          name: dexsql-android
+          if-no-files-found: error
+          path: |
+            dist/dexsql-release.aar
+            dist/dexsql-demo.apk
